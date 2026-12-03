@@ -313,6 +313,8 @@ struct ResolveSetup {
     /// The Rust modules of the app's nshm (`nsh.lock`,
     /// [`crate::nshm::modules`]): package and specifier.
     nshm_modules: Vec<(String, String)>,
+    /// The app's language nshm (`nsh.lock`, [`crate::nshm::languages`]).
+    languages: Vec<crate::nshm::Language>,
 }
 
 impl ResolveSetup {
@@ -391,6 +393,7 @@ impl ResolveSetup {
             ));
         }
         self.nshm_modules = crate::nshm::modules(dir).map_err(BundleError::other)?;
+        self.languages = crate::nshm::languages(dir).map_err(BundleError::other)?;
         Ok(self)
     }
 
@@ -806,6 +809,7 @@ pub async fn bundle_async(options: &BundleOptions) -> Result<Bundle, BundleError
             natives: natives.clone(),
             preloads: None,
             left_out: Arc::new(resolve.left_out(&modules)),
+            languages: Arc::new(resolve.languages.clone()),
             modules,
         })],
     )
@@ -1251,6 +1255,7 @@ pub async fn bundle_hot_async(
             natives: natives.clone(),
             preloads: Some(preloads.clone()),
             left_out: Arc::new(resolve.left_out(&modules)),
+            languages: Arc::new(resolve.languages.clone()),
             modules,
             split: false,
         })],

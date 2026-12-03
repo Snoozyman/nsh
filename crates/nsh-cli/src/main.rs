@@ -1151,6 +1151,11 @@ fn run(mut command: Command) -> anyhow::Result<()> {
         Command::Package(args) => args.target.asset_target(),
         _ => None,
     };
+    // The compilers of the app's language nshm (`App.vue`), which the
+    // bundler runs on their files, and `.nsh/types` declares imports of.
+    if let Some(entry) = command.entry_mut() {
+        nshm::build_languages(entry)?;
+    }
     let app = match command.entry_mut() {
         Some(entry) => rust_app::of(entry, unify, target)?,
         None => None,

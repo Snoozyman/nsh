@@ -59,6 +59,9 @@ pub(crate) struct NshPlugin {
     /// A split bundle: dynamic imports of chunks call the runtime's chunk
     /// loader (`split.rs`).
     pub(crate) split: bool,
+    /// The app's language nshm: modules of their extensions are compiled
+    /// to TSX by them (`nshm::languages`).
+    pub(crate) languages: Arc<Vec<crate::nshm::Language>>,
 }
 
 /// The `"tailwind"`, `"theme"`, `"appearance"` and `"statusBar"` of the
@@ -495,6 +498,98 @@ impl NshPlugin {
             .get_or_insert_with(|| message.clone());
         anyhow!(message)
     }
+
+    /// The language nshm that compiles `path`, by its extension.
+    fn language_of(&self, path: &Path) -> Option<&crate::nshm::Language> {
+        let extension = path.extension()?.to_str()?;
+        self.languages.iter().find(|l| l.extension == extension)
+    }
+
+    /// The TSX `language`'s compiler makes of `path`
+    /// ([`crate::nshm::LANGUAGE_PROTOCOL`]), loaded as a TSX module so the
+    /// rest of the build treats it as the app's own. The compiler runs in
+    /// the entry's directory and is given the path relative to it, so its
+    /// errors name the file as the build's other errors do.
+    async fn language_module(
+        &self,
+        language: &crate::nshm::Language,
+        path: &Path,
+    ) -> anyhow::Result<HookLoadOutput> {
+        let rel = self.rel(path);
+        let mut command = std::process::Command::new(&language.program);
+        command
+            .arg("compile")
+            .arg(&rel)
+            .current_dir(&self.root)
+            .env(
+                "NSH_LANGUAGE_PROTOCOL",
+                crate::nshm::LANGUAGE_PROTOCOL.to_string(),
+            )
+            .stdin(std::process::Stdio::null());
+        // A blocking task, not `tokio::process`: the bundler's runtime is
+        // current-thread with no signal driver, so it would never see the
+        // compiler exit. Loads still compile in parallel.
+        let output = tokio::task::spawn_blocking(move || command.output())
+            .await
+            .map_err(std::io::Error::other)
+            .and_then(|r| r)
+            .map_err(|e| {
+                self.fail(
+                    path,
+                    &format!(
+                        "cannot run the compiler of .{} files ({}): {e}",
+                        language.extension, language.package
+                    ),
+                )
+            })?;
+        if !output.status.success() {
+            let errors = String::from_utf8_lossy(&output.stderr);
+            let errors = errors.trim();
+            return Err(if errors.is_empty() {
+                self.fail(
+                    path,
+                    &format!("{} failed ({})", language.package, output.status),
+                )
+            } else {
+                self.refuse(errors.to_owned())
+            });
+        }
+        let answer = serde_json::from_slice::<serde_json::Value>(&output.stdout)
+            .map_err(|e| e.to_string())
+            .and_then(
+                |mut v| match v.get_mut("code").map(serde_json::Value::take) {
+                    Some(serde_json::Value::String(code)) => {
+                        Ok((code, v.get_mut("map").map(serde_json::Value::take)))
+                    }
+                    _ => Err("no \"code\"".to_owned()),
+                },
+            );
+        let (code, map) = answer.map_err(|e| {
+            self.fail(
+                path,
+                &format!("{} answered with no compiled module: {e}", language.package),
+            )
+        })?;
+        let map = match map {
+            None | Some(serde_json::Value::Null) => None,
+            Some(map) => Some(
+                oxc_sourcemap::SourceMap::from_json_string(&map.to_string())
+                    .map(oxc_sourcemap::SourceMap::into_owned)
+                    .map_err(|e| {
+                        self.fail(
+                            path,
+                            &format!("{}: its source map cannot be read: {e}", language.package),
+                        )
+                    })?,
+            ),
+        };
+        Ok(HookLoadOutput {
+            code: code.into(),
+            map,
+            module_type: Some(ModuleType::Tsx),
+            ..Default::default()
+        })
+    }
 }
 
 impl Plugin for NshPlugin {
@@ -674,6 +769,9 @@ impl Plugin for NshPlugin {
             return Ok(Some(self.url_module(Path::new(file))?));
         }
         let path = Path::new(args.id);
+        if let Some(language) = self.language_of(path) {
+            return Ok(Some(self.language_module(language, path).await?));
+        }
         let rel = self.rel(path);
         if has_extension(path, FONT_EXTENSIONS) {
             // A font import is its family name; the runtime registers the
@@ -811,6 +909,24 @@ mod tests {
 
     use super::*;
     use crate::{BundleOptions, bundle};
+
+    /// A language nshm cannot take an extension the bundler loads itself.
+    #[test]
+    fn languages_leave_the_extensions_nsh_loads() {
+        for extensions in [
+            IMAGE_EXTENSIONS,
+            AUDIO_EXTENSIONS,
+            VIDEO_EXTENSIONS,
+            FONT_EXTENSIONS,
+        ] {
+            for extension in extensions {
+                assert!(
+                    crate::nshm::OWN_EXTENSIONS.contains(extension),
+                    "{extension}"
+                );
+            }
+        }
+    }
 
     /// The header of a `w`×`h` PNG: all the image size reader looks at.
     fn png(w: u32, h: u32) -> Vec<u8> {

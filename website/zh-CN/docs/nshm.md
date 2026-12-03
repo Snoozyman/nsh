@@ -1,6 +1,6 @@
 ---
 title: nshm
-description: "nshm（NSH 模块）：任何 Native Shell 应用都能用 nsh add 安装的组件、模块和类，可以是 Rust crate 或纯 TSX；版本、锁文件、共享安装、平台 nshm，以及如何编写和发布。"
+description: "nshm（NSH 模块）：任何 Native Shell 应用都能用 nsh add 安装的组件、模块和类，可以是 Rust crate 或纯 TSX；版本、锁文件、共享安装、平台与语言 nshm，以及如何编写和发布。"
 order: 5.7
 group: start
 ---
@@ -838,6 +838,24 @@ nshm 可以提供自己的 target，例如 NSH 不构建的平台：在 `nsh.jso
 ```
 
 `nsh add nsh-harmony` 之后，应用的 `nsh run`、`nsh dev`、`nsh test` 和 `nsh package` 带上 `--target harmony` 时，会构建这个二进制（在应用的 `.nsh/platforms/harmony` 中，不改动共享安装）并把它作为[外部 target](./cli.md#外部-target) 运行。以 `nsh-platform-<name>` 安装在 `PATH` 上的平台不必是 nshm，所有应用都能用；应用的 nshm 优先。[构建平台](./platform-extensions.md)介绍了平台需要实现什么。
+
+## 语言 nshm
+
+nshm 可以让应用用另一种语言编写 UI：在 `nsh.json` 中用 `"language"` 写出文件扩展名，并在 crate 中提供名为 `nsh-lang-<extension>` 的二进制。与平台 nshm 一样，crate 只提供编译器时不需要 `#[native_module]`。编译后文件所需的 TSX 运行时写在 `"exports"` 中：
+
+```json
+{ "name": "nsh-vue", "version": "0.1.0", "language": "vue", "exports": { "nsh-vue": "runtime/index.ts" } }
+```
+
+`nsh add nsh-vue` 之后，应用可以在 TSX 中导入 `.vue` 文件（`import Counter from "./Counter.vue"`），`.vue` 文件之间也可以互相导入。TSX 仍是应用的语言：入口仍是 `App.tsx`，`.tsx` 与 `.vue` 文件可以自由混用。第一个打包应用的命令（`nsh build`、`nsh test`、`nsh check` 等）会用 Cargo 把编译器构建到应用的 `.nsh/languages/<extension>` 中。之后打包器每加载一个该扩展名的文件，就以应用目录为工作目录、用相对路径运行 `nsh-lang-<extension> compile <file>`，环境中带有 `NSH_LANGUAGE_PROTOCOL=1`。编译器在标准输出中以 JSON 回答：
+
+```json
+{ "code": "<TSX>", "map": { "version": 3, "...": "指向原文件的 source map" } }
+```
+
+NSH 像编译应用自己的 TSX 一样编译这段 TSX。编译器拒绝一个文件时以非零状态退出，并把错误以 `file:line:column: message` 的形式写到标准错误，构建会原样显示。`nsh check` 把每个这样的文件看作一个组件，不检查其内部的类型。NSH 自己加载的扩展名（`.ts`、`.css`、图片等）不能作为语言，两个 nshm 也不能编译同一个扩展名。
+
+应用每次构建时编译器都会处理应用的源码，因此要像审查 nshm 的构建脚本一样审查它。
 
 ## 安全
 

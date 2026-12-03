@@ -1,6 +1,6 @@
 ---
 title: nshm
-description: "nshm (NSH modules): packages of components, modules and classes that any Native Shell app installs with nsh add, as Rust crates or pure TSX; versions, the lock file, the shared installation, platform nshm, and how to write and publish one."
+description: "nshm (NSH modules): packages of components, modules and classes that any Native Shell app installs with nsh add, as Rust crates or pure TSX; versions, the lock file, the shared installation, platform and language nshm, and how to write and publish one."
 order: 5.7
 group: start
 ---
@@ -1001,6 +1001,24 @@ An nshm can provide a target of its own, such as a platform NSH does not build f
 ```
 
 After `nsh add nsh-harmony`, the app's `nsh run`, `nsh dev`, `nsh test` and `nsh package` with `--target harmony` build that binary (in the app's `.nsh/platforms/harmony`, leaving the shared installation as it is) and run it as an [external target](./cli.md#external-targets). A platform installed on `PATH` as `nsh-platform-<name>` serves every app without being an nshm; the app's nshm comes first. [Building a platform](./platform-extensions.md) covers what a platform implements.
+
+## Language nshm
+
+An nshm can let an app write UI in another language, with `"language"` in its `nsh.json` naming the file extension and a binary named `nsh-lang-<extension>` in its crate. Like a platform nshm, the crate needs no `#[native_module]` when it gives the app nothing but the compiler. A TSX runtime for the compiled files goes under `"exports"`:
+
+```json
+{ "name": "nsh-vue", "version": "0.1.0", "language": "vue", "exports": { "nsh-vue": "runtime/index.ts" } }
+```
+
+After `nsh add nsh-vue`, the app imports `.vue` files from its TSX (`import Counter from "./Counter.vue"`), and a `.vue` file imports another. TSX stays the app's language: `App.tsx` is still the entry, and `.tsx` and `.vue` files mix freely. The first command that bundles the app (`nsh build`, `nsh test`, `nsh check` and the like) builds the compiler with Cargo into the app's `.nsh/languages/<extension>`. The bundler then runs `nsh-lang-<extension> compile <file>` on each file of that extension it loads, with the app's folder as the working directory, the path relative to it, and `NSH_LANGUAGE_PROTOCOL=1` in the environment. The compiler answers on standard output with JSON:
+
+```json
+{ "code": "<TSX>", "map": { "version": 3, "...": "a source map into the original file" } }
+```
+
+NSH compiles that TSX as it compiles the app's own. A compiler that refuses a file exits with a non-zero status and writes its errors to standard error as `file:line:column: message`, and the build shows them as they are. `nsh check` sees each such file as a component and does not type-check inside it. An extension NSH loads itself (`.ts`, `.css`, images and the like) cannot be a language, and two nshm cannot compile the same extension.
+
+The compiler runs on the app's source whenever the app builds, so review it as you review the nshm's build scripts.
 
 ## Security
 

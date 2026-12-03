@@ -3,9 +3,12 @@
 //! An nshm is a TSX nshm (an `nsh.json` with `"exports"` and no
 //! `Cargo.toml`), a Rust nshm (a Cargo library with a `#[native_module]` at
 //! its root), or both. A platform nshm (`"platform"`) is a crate whose
-//! binary is the platform; its `#[native_module]` is optional. Its `nsh.json` is its manifest when it has
-//! `"exports"` or `"platform"` (an app's `nsh.json` has neither), or when
-//! there is no `Cargo.toml`:
+//! binary is the platform; its `#[native_module]` is optional. A language
+//! nshm (`"language": "vue"`) is a crate whose binary compiles the app's
+//! files of that extension to TSX (`nsh_bundler::nshm::languages`); its
+//! `#[native_module]` is optional too. Its `nsh.json` is its manifest when it
+//! has `"exports"`, `"platform"` or `"language"` (an app's `nsh.json` has
+//! none of them), or when there is no `Cargo.toml`:
 //!
 //! ```json
 //! {
@@ -36,6 +39,9 @@ pub(crate) struct Manifest {
     pub dependencies: Vec<Dep>,
     /// The target it provides (`--target <platform>`): a platform nshm.
     pub platform: Option<String>,
+    /// The file extension it compiles to TSX (`"vue"` for `Counter.vue`): a
+    /// language nshm.
+    pub language: Option<String>,
     /// Its `#[native_module]` specifier: a Rust nshm.
     pub module: Option<String>,
 }
@@ -55,7 +61,10 @@ impl Manifest {
                 Err(_) => None,
             };
         let config = config.filter(|c| {
-            cargo.is_none() || c.get("exports").is_some() || c.get("platform").is_some()
+            cargo.is_none()
+                || c.get("exports").is_some()
+                || c.get("platform").is_some()
+                || c.get("language").is_some()
         });
         let (mut name, mut version, mut module) = (None, None, None);
         if let Some(cargo) = &cargo {
@@ -66,11 +75,13 @@ impl Manifest {
                     .or_else(|| inherited_version(dir, &text))
                     .with_context(|| format!("{what}: Cargo.toml has no [package] version"))?,
             );
-            // A platform nshm's crate builds the platform's binary and may
+            // A platform or language nshm's crate builds its binary and may
             // give the app no module of its own.
-            let platform = config.as_ref().is_some_and(|c| c.get("platform").is_some());
+            let program = config
+                .as_ref()
+                .is_some_and(|c| c.get("platform").is_some() || c.get("language").is_some());
             module = rust_app::specifier_of(dir);
-            if module.is_none() && !platform {
+            if module.is_none() && !program {
                 bail!("{what}: no #[native_module(\"...\")] at the crate's root: is this an nshm?");
             }
             let req = match nsh_core_requirement(&text, "dependencies") {
@@ -93,6 +104,7 @@ impl Manifest {
                 version,
                 BTreeMap::new(),
                 Vec::new(),
+                None,
                 None,
                 module,
             );
@@ -130,6 +142,7 @@ impl Manifest {
             );
         }
         let platform = field("platform");
+        let language = field("language");
         Self::finish(
             dir,
             what,
@@ -138,6 +151,7 @@ impl Manifest {
             exports,
             dependencies,
             platform,
+            language,
             module,
         )
     }
@@ -151,6 +165,7 @@ impl Manifest {
         exports: BTreeMap<String, String>,
         dependencies: Vec<Dep>,
         platform: Option<String>,
+        language: Option<String>,
         module: Option<String>,
     ) -> anyhow::Result<Self> {
         let name = name.with_context(|| format!("{what}: nsh.json has no \"name\""))?;
@@ -160,7 +175,7 @@ impl Manifest {
         let version = version.with_context(|| format!("{what}: nsh.json has no \"version\""))?;
         let version = semver::Version::parse(&version)
             .with_context(|| format!("{what}: version {version:?} is not a semver version"))?;
-        if module.is_none() && exports.is_empty() && platform.is_none() {
+        if module.is_none() && exports.is_empty() && platform.is_none() && language.is_none() {
             bail!("{what}: nsh.json has no \"exports\": a TSX nshm names its entry files there");
         }
         for (specifier, file) in &exports {
@@ -185,12 +200,24 @@ impl Manifest {
                 bail!("{what}: platform {p:?}: lower-case letters, digits and dashes");
             }
         }
+        if let Some(l) = &language {
+            if !dir.join("Cargo.toml").is_file() {
+                bail!("{what}: \"language\" is for an nshm with Rust (it builds the compiler)");
+            }
+            if !nsh_bundler::nshm::valid_language(l) {
+                bail!(
+                    "{what}: language {l:?}: a file extension of lower-case letters and digits \
+                     that nsh does not load itself"
+                );
+            }
+        }
         Ok(Manifest {
             name,
             version,
             exports,
             dependencies,
             platform,
+            language,
             module,
         })
     }

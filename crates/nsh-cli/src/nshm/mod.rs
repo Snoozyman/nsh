@@ -856,6 +856,90 @@ pub(crate) fn platform_program(cwd: &Path, name: &str) -> anyhow::Result<Option<
     Ok(Some(program))
 }
 
+/// Builds the compilers of the language nshm of the app whose entry is
+/// `entry` (`"language"`, [`nsh_bundler::nshm::languages`]), where the
+/// bundler runs them: `.nsh/languages/<extension>`. Returns their
+/// extensions.
+///
+/// An nshm from crates.io or Git is built from a copy there, once per
+/// installed version, as a platform nshm is ([`platform_program`]). One in
+/// a directory (`"path"`, an nshm being developed) is built where it is,
+/// into that directory's `target/`, every time: Cargo rebuilds only what
+/// changed, so an edit of the compiler reaches the next build.
+pub(crate) fn build_languages(entry: &Path) -> anyhow::Result<Vec<String>> {
+    let cwd = entry.parent().unwrap_or(entry);
+    let Ok(app) = App::open(cwd) else {
+        return Ok(Vec::new());
+    };
+    if app.config.get("dependencies").is_none() {
+        return Ok(Vec::new());
+    }
+    let resolved = ensure(&app.dir, &app.config, &|| nsh_of(&app))?;
+    let mut extensions = Vec::new();
+    for r in &resolved {
+        let Some(extension) = &r.manifest.language else {
+            continue;
+        };
+        let build = nsh_bundler::nshm::language_dir(&app.dir, extension);
+        let program = nsh_bundler::nshm::language_program(&app.dir, extension);
+        let manifest = if matches!(r.origin, Origin::Path(_)) {
+            r.dir.join("Cargo.toml")
+        } else {
+            let stamp = build.join(".nshm");
+            let at = format!("{}@{}", r.locked.name, r.dir.display());
+            if program.is_file() && fs::read_to_string(&stamp).ok().as_deref() == Some(&at) {
+                extensions.push(extension.clone());
+                continue;
+            }
+            let _ = fs::remove_dir_all(&build);
+            copy_dir(&r.dir, &build)?;
+            fs::write(&stamp, &at)?;
+            own_workspace(&build.join("Cargo.toml"))?;
+            build.join("Cargo.toml")
+        };
+        let bin = format!("nsh-lang-{extension}");
+        if !program.is_file() {
+            status(
+                "Building",
+                format!(
+                    "the compiler of .{extension} files ({} v{})",
+                    r.locked.name, r.locked.version
+                ),
+            );
+        }
+        let ok = Command::new(rust_app::cargo())
+            .args([
+                "build",
+                "--release",
+                "--quiet",
+                "--bin",
+                &bin,
+                "--target-dir",
+            ])
+            .arg(build.join("target"))
+            .arg("--manifest-path")
+            .arg(&manifest)
+            .status()
+            .context("running cargo (is Rust installed?)")?
+            .success();
+        if !ok {
+            bail!(
+                "{} could not build the compiler of .{extension} files (its binary `{bin}`)",
+                r.locked.name
+            );
+        }
+        if !program.is_file() {
+            bail!(
+                "{}: no {} after the build",
+                r.locked.name,
+                program.display()
+            );
+        }
+        extensions.push(extension.clone());
+    }
+    Ok(extensions)
+}
+
 /// Makes the manifest at `path` the root of its own workspace: the copy in
 /// `.nsh/platforms/<name>` lies inside the app's directory, and a Rust app's
 /// `Cargo.toml` is a workspace root, which Cargo would take the copy to be
@@ -1004,6 +1088,7 @@ mod tests {
             module: Some(name.into()),
             exports: Default::default(),
             platform: None,
+            language: None,
             dependencies: dependencies.iter().map(|d| (*d).to_owned()).collect(),
         };
         let lock = [

@@ -119,6 +119,10 @@ pub(crate) struct Locked {
     pub exports: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform: Option<String>,
+    /// The file extension it compiles to TSX (read by the bundler,
+    /// `nsh_bundler::nshm::languages`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub language: Option<String>,
     /// The packages it depends on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dependencies: Vec<String>,
@@ -678,6 +682,7 @@ fn finish(
             module: manifest.module.clone(),
             exports: manifest.exports.clone(),
             platform: manifest.platform.clone(),
+            language: manifest.language.clone(),
             dependencies,
         },
         origin: origin.clone(),
@@ -687,10 +692,11 @@ fn finish(
     })
 }
 
-/// Checks no two packages give one specifier or one platform.
+/// Checks no two packages give one specifier, one platform or one language.
 fn check_specifiers(resolved: &[Resolved]) -> anyhow::Result<()> {
     let mut seen: BTreeMap<&str, &str> = BTreeMap::new();
     let mut platforms: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut languages: BTreeMap<&str, &str> = BTreeMap::new();
     for r in resolved {
         let name = r.manifest.name.as_str();
         let specifiers = r
@@ -711,6 +717,11 @@ fn check_specifiers(resolved: &[Resolved]) -> anyhow::Result<()> {
             && let Some(other) = platforms.insert(p, name)
         {
             bail!("{other} and {name} both provide the platform {p:?}");
+        }
+        if let Some(l) = &r.manifest.language
+            && let Some(other) = languages.insert(l, name)
+        {
+            bail!("{other} and {name} both compile .{l} files");
         }
     }
     Ok(())
@@ -837,6 +848,7 @@ mod tests {
             module: None,
             exports: BTreeMap::new(),
             platform: None,
+            language: None,
             dependencies: deps.iter().map(|d| (*d).to_owned()).collect(),
         }
     }

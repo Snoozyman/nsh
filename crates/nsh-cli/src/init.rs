@@ -415,6 +415,17 @@ fn write_types_of(dir: &Path, app: &Path) {
         ),
         Err(err) => ui::warn(format!("the app's nshm: {err}")),
     }
+    // The extensions of its language nshm import as components (`*.vue`);
+    // a compiler not built yet is the build's to report.
+    let extensions: Vec<String> = nsh_bundler::nshm::languages(app)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|l| l.extension)
+        .collect();
+    definitions.push((
+        "nsh/languages.d.ts".to_owned(),
+        nsh_bundler::nshm::languages_declaration(&extensions),
+    ));
     remove_stale(&types, &types, &definitions);
     let files = definitions
         .iter()
